@@ -14,5 +14,11 @@
     <entry name="waveAnimation" type="Bool"><default>true</default></entry>
     <entry name="showShuffleRepeat" type="Bool"><default>true</default></entry>
     <entry name="launchApp" type="String"><default>chrome-cinhimbnkkaeohfgghhklpknlkffjgod-Default</default></entry>
+    <!-- last song, persisted across reboots (not shown in settings) -->
+    <entry name="lastTitle" type="String"><default></default></entry>
+    <entry name="lastArtist" type="String"><default></default></entry>
+    <entry name="lastAlbum" type="String"><default></default></entry>
+    <entry name="lastArtSrc" type="String"><default></default></entry>
+    <entry name="lastName" type="String"><default></default></entry>
   </group>
 </kcfg>

@@ -61,7 +61,7 @@ PlasmoidItem {
             if (source.startsWith(root.pollCmd)) root.parse(out)
             else {
                 const m = out.match(/RAAGA_ART (\S+)/)
-                if (m) root.artSrc = "file://" + m[1]
+                if (m) { root.artSrc = "file://" + m[1]; root.cfg.lastArtSrc = root.artSrc }
             }
             disconnectSource(source)
         }
@@ -139,10 +139,12 @@ PlasmoidItem {
         if (!live || liveArt === "") return
         if (liveArt.startsWith("file://")) {
             const src = decodeURIComponent(liveArt.substring(7).split("?")[0])
-            const dst = "/tmp/raaga-art-" + artBump + "-" + snapCount + ".jpg"
-            run("rm -f /tmp/raaga-art-*.jpg; cp '" + src + "' '" + dst + "' && echo RAAGA_ART " + dst)
+            const name = "art-" + Date.now() + ".jpg"
+            run("d=$HOME/.cache/raaga; mkdir -p $d && cp '" + src + "' $d/" + name
+                + " && find $d -name 'art-*.jpg' ! -name " + name + " -delete; echo RAAGA_ART $d/" + name)
         } else {
             artSrc = liveArt
+            cfg.lastArtSrc = liveArt
         }
     }
 
@@ -165,6 +167,20 @@ PlasmoidItem {
             artSrc = liveArt + (liveArt.indexOf("?") >= 0 ? "&" : "?") + "r=" + artBump
         }
         lastName = curName
+        if (cfg.lastTitle !== title) cfg.lastTitle = title
+        if (cfg.lastArtist !== artist) cfg.lastArtist = artist
+        if (cfg.lastAlbum !== album) cfg.lastAlbum = album
+        if (cfg.lastName !== lastName) cfg.lastName = lastName
+    }
+
+    // restore the last song after a reboot / plasmashell restart
+    Component.onCompleted: {
+        title = cfg.lastTitle || ""
+        artist = cfg.lastArtist || ""
+        album = cfg.lastAlbum || ""
+        artSrc = cfg.lastArtSrc || ""
+        lastName = cfg.lastName || ""
+        artTitle = title
     }
 
     readonly property string sourceIcon: /spotify/i.test(lastName) ? "spotify"
