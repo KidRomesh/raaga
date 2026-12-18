@@ -20,5 +20,6 @@
     <entry name="lastAlbum" type="String"><default></default></entry>
     <entry name="lastArtSrc" type="String"><default></default></entry>
     <entry name="lastName" type="String"><default></default></entry>
+    <entry name="lastUrl" type="String"><default></default></entry>
   </group>
 </kcfg>

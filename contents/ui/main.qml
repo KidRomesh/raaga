@@ -23,7 +23,7 @@ PlasmoidItem {
     readonly property string sep: "|~|"
     readonly property string pollCmd: "playerctl -a metadata --format '"
         + ["{{playerInstance}}", "{{status}}", "{{position}}", "{{mpris:length}}",
-           "{{title}}", "{{artist}}", "{{album}}", "{{mpris:artUrl}}", "{{loop}}", "{{volume}}"]
+           "{{title}}", "{{artist}}", "{{album}}", "{{mpris:artUrl}}", "{{loop}}", "{{volume}}", "{{kde:pid}}", "{{xesam:url}}"]
           .join(sep) + "' 2>/dev/null"
 
     property string curName: ""
@@ -40,6 +40,29 @@ PlasmoidItem {
     property bool live: false
 
     readonly property bool playing: live && status === "Playing"
+    property bool isRadio: false
+    property string liveUrl: ""
+    property string stationUrl: ""
+    property var station: null
+
+    // RadioGlobe keeps its stations (name, logo, codec…) in the Plasma config — look the stream up there
+    function lookupStation() {
+        run("grep -h -E '^(lastStation|history|favorites)=' ~/.config/plasma-org.kde.plasma.desktop-appletsrc"
+            + " | sed 's/^/RAAGA_ST /'")
+    }
+    function parseStations(out) {
+        let all = []
+        for (const line of out.split("\n")) {
+            const m = line.match(/^RAAGA_ST [a-zA-Z]+=(.*)$/)
+            if (!m) continue
+            try {
+                const v = JSON.parse(m[1])
+                all = all.concat(Array.isArray(v) ? v : [v])
+            } catch (e) {}
+        }
+        const hit = all.find(x => x && x.url === stationUrl)
+        if (hit) station = hit
+    }
     readonly property bool isBrowser: /plasma-browser-integration|chrom|firefox|brave|vivaldi|edge|opera/i.test(curName)
     readonly property real position: live ? Math.min(rawPos, length > 0 ? length : rawPos) : 0
 
@@ -60,6 +83,7 @@ PlasmoidItem {
             const out = data["stdout"] || ""
             if (source.startsWith(root.pollCmd)) root.parse(out)
             else {
+                if (out.indexOf("RAAGA_ST ") >= 0) { root.parseStations(out); return }
                 const m = out.match(/RAAGA_ART (\S+)/)
                 if (m) { root.artSrc = "file://" + m[1]; root.cfg.lastArtSrc = root.artSrc }
             }
@@ -79,22 +103,53 @@ PlasmoidItem {
             const f = l.split(sep)
             return { name: f[0], status: f[1], pos: Number(f[2]) || 0, len: Number(f[3]) || 0,
                      title: f[4] || "", artist: f[5] || "", album: f[6] || "", art: f[7] || "",
-                     loop: f[8] || "None", vol: parseFloat(f[9]) || 0 }
+                     loop: f[8] || "None", vol: parseFloat(f[9]) || 0, pid: f[10] || "", url: f[11] || "" }
         })
-        // Chrome's own player: bad metadata, but accurate timing (Media Session)
-        const chrome = ps.find(x => /^chromium/.test(x.name) && x.len > 0)
-        const cands = ps.filter(x => !/^chromium/.test(x.name) && x.title !== "")
+        // Browsers' own players (chromium.*, brave.*): thin metadata, accurate timing
+        const isRaw = x => /^(chromium|chrome|brave)/i.test(x.name)
+        const raws = ps.filter(isRaw)
+        // Prefer the KDE extension; fall back to a raw browser player if that's all there is
+        let cands = ps.filter(x => !isRaw(x) && x.title !== "")
+        if (cands.length === 0) cands = raws.filter(x => x.title !== "")
 
-        // prefer whatever is playing, then the one we were showing
         const p = cands.find(x => x.status === "Playing") || cands.find(x => x.name === curName) || cands[0]
-        if (!p) { live = false; return }
-        chromeName = chrome ? chrome.name : ""
+        if (!p) { live = false; isRadio = false; return }
 
-        // browser song: take position/length from Chrome (the extension goes stale on skips)
-        if (/plasma-browser-integration/.test(p.name) && chrome) {
+        // raw browser player: its "art" is just the browser icon — drop it
+        if (isRaw(p)) p.art = ""
+
+        // the raw player belonging to the same browser process (kde:pid), else any with timing
+        const chrome = (p.pid !== "" && raws.find(x => x.name.endsWith("instance" + p.pid)))
+                       || raws.find(x => x.len > 0) || null
+
+        // extension song: take position/length from the browser's own player
+        if (/plasma-browser-integration/.test(p.name) && chrome && chrome.len > 0) {
             p.pos = chrome.pos
             p.len = chrome.len
         }
+        chromeName = chrome ? chrome.name : ""
+
+        // ---- radio: live streams (RadioGlobe/mpv, or anything with no real length) ----
+        const radio = p.len <= 0 || /radio/i.test(p.name)
+            || (!/plasma-browser|chrom|brave|firefox/i.test(p.name)
+                && p.artist === "" && p.art === "" && /^https?:/.test(p.url))
+        isRadio = radio
+        if (radio) {
+            if (p.url !== stationUrl) { stationUrl = p.url; station = null; lookupStation() }
+            const st = station
+            const app = /^mpv\./.test(p.name) ? p.name.split(".")[1] : p.name.split(".")[0]
+            const junk = /^\s*\d*\s*$/.test(p.title) || p.title.trim().length <= 2
+            p.title = st ? st.name : (junk ? "Live radio" : p.title)
+            p.artist = st ? [st.state || st.country,
+                             ((st.codec && st.codec !== "UNKNOWN") ? st.codec : "") + (st.bitrate ? " " + st.bitrate + " kbps" : "")]
+                            .map(x => (x || "").trim()).filter(x => x !== "").join("  ·  ")
+                          : app
+            p.album = ""
+            p.art = (st && st.favicon && !/sedoparking/i.test(st.favicon)) ? st.favicon : ""
+            p.len = 0          // no seek bar: LIVE pill instead
+        }
+        liveUrl = p.url
+
 
         curName = p.name
         status = p.status
@@ -154,6 +209,8 @@ PlasmoidItem {
     property string album: ""
     property string artSrc: ""
     property string lastName: ""
+    property string lastUrl: ""
+    readonly property bool lastWasRadio: /radio|^mpv/i.test(lastName)
 
     function remember() {
         if (!live) return
@@ -162,15 +219,18 @@ PlasmoidItem {
         if (!sameSong || liveArtist !== "") artist = liveArtist
         if (!sameSong || liveAlbum !== "") album = liveAlbum
         title = liveTitle
-        if (liveArt !== "" && artTitle !== liveTitle) {
+        if (artTitle !== liveTitle) {
             artTitle = liveTitle
-            artSrc = liveArt + (liveArt.indexOf("?") >= 0 ? "&" : "?") + "r=" + artBump
+            artSrc = liveArt !== "" ? liveArt + (liveArt.indexOf("?") >= 0 ? "&" : "?") + "r=" + artBump : ""
+            cfg.lastArtSrc = artSrc
         }
         lastName = curName
         if (cfg.lastTitle !== title) cfg.lastTitle = title
         if (cfg.lastArtist !== artist) cfg.lastArtist = artist
         if (cfg.lastAlbum !== album) cfg.lastAlbum = album
         if (cfg.lastName !== lastName) cfg.lastName = lastName
+        lastUrl = liveUrl
+        if (cfg.lastUrl !== lastUrl) cfg.lastUrl = lastUrl
     }
 
     // restore the last song after a reboot / plasmashell restart
@@ -180,11 +240,19 @@ PlasmoidItem {
         album = cfg.lastAlbum || ""
         artSrc = cfg.lastArtSrc || ""
         lastName = cfg.lastName || ""
+        lastUrl = cfg.lastUrl || ""
         artTitle = title
     }
 
-    readonly property string sourceIcon: /spotify/i.test(lastName) ? "spotify"
-        : (lastName !== "" ? ((cfg.launchApp || "").replace(/\.desktop$/, "") || "audio-x-generic") : "")
+    readonly property string ytmIcon: (cfg.launchApp || "").replace(/\.desktop$/, "")
+    readonly property string sourceIcon:
+          lastName === "" ? ""
+        : lastWasRadio ? Qt.resolvedUrl("../images/radio.svg")
+        : (/spotify/i.test(lastName) || /open\.spotify\.com/.test(lastUrl)) ? "spotify"
+        : /music\.youtube\.com/.test(lastUrl) ? (ytmIcon || "audio-x-generic")
+        : /brave/i.test(lastName) ? "brave-browser"
+        : /plasma-browser-integration|chrom/i.test(lastName) ? (lastUrl === "" ? (ytmIcon || "google-chrome") : "google-chrome")
+        : "audio-x-generic"
 
     // ---------- Repeat ----------
     property bool localRepeatOne: false
@@ -202,9 +270,10 @@ PlasmoidItem {
 
     function launchApp() {
         if (pendingPlay) return          // already launching — ignore extra clicks
+        if (lastWasRadio) return         // RadioGlobe lives in the tray; nothing to open
         pendingPlay = true
         giveUp.restart()
-        if (/spotify/i.test(lastName)) {
+        if (/spotify/i.test(lastName) || /open\.spotify\.com/.test(lastUrl)) {
             // Spotify's desktop file name depends on how it was installed
             run("gtk-launch spotify-launcher || gtk-launch spotify || gtk-launch com.spotify.Client"
                 + " || spotify-launcher || spotify || flatpak run com.spotify.Client")
@@ -477,10 +546,18 @@ PlasmoidItem {
                 Kirigami.Icon {
                     anchors.centerIn: parent
                     width: parent.width * 0.4; height: width
-                    visible: coverImg.status !== Image.Ready
+                    visible: coverImg.status !== Image.Ready && !(root.isRadio || (!root.live && root.lastWasRadio))
                     source: "media-album-cover"
                     isMask: true
                     color: Qt.rgba(1, 1, 1, 0.4)
+                }
+                Image {
+                    anchors.centerIn: parent
+                    width: parent.width * 0.62; height: width
+                    visible: coverImg.status !== Image.Ready && (root.isRadio || (!root.live && root.lastWasRadio))
+                    source: Qt.resolvedUrl("../images/radio.svg")
+                    sourceSize: Qt.size(width * 2, height * 2)
+                    opacity: 0.85
                 }
 
                 // Idle: big play glyph over the faded cover
@@ -549,6 +626,41 @@ PlasmoidItem {
 
                 Item { Layout.fillHeight: true }
 
+                Item {
+                    Layout.fillWidth: true
+                    implicitHeight: root.gu * 1.2
+                    visible: root.isRadio && root.live
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: liveRow.implicitWidth + 14
+                        height: liveRow.implicitHeight + 6
+                        radius: height / 2
+                        color: Qt.rgba(1, 1, 1, 0.12)
+                        Row {
+                            id: liveRow
+                            anchors.centerIn: parent
+                            spacing: 6
+                            Rectangle {
+                                width: 7; height: 7; radius: 3.5
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: "#ff4d4d"
+                                SequentialAnimation on opacity {
+                                    running: root.playing
+                                    loops: Animation.Infinite
+                                    NumberAnimation { to: 0.25; duration: 700 }
+                                    NumberAnimation { to: 1; duration: 700 }
+                                }
+                            }
+                            PC3.Label {
+                                text: "LIVE"
+                                color: root.fg
+                                font.pixelSize: 10
+                                font.weight: Font.Bold
+                                font.letterSpacing: 1
+                            }
+                        }
+                    }
+                }
                 WavySeek {
                     Layout.fillWidth: true
                     visible: root.length > 0
@@ -612,7 +724,7 @@ PlasmoidItem {
                         onClicked: root.nav("next")
                     }
                     IconBtn {
-                        visible: root.cfg.showShuffleRepeat && !card.narrow
+                        visible: root.cfg.showShuffleRepeat && !card.narrow && !root.isRadio
                         toggle: true
                         size: 15
                         enabled: root.live

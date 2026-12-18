@@ -6,7 +6,7 @@
     "Icon": "media-playback-start",
     "Authors": [{ "Name": "Romi" }],
     "License": "GPL-2.0+",
-    "Version": "0.7",
+    "Version": "0.8.1",
     "Category": "Multimedia"
   },
   "KPackageStructure": "Plasma/Applet",
